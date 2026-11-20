@@ -87,6 +87,16 @@ static int setn (lua_State *L) {
 }
 
 
+static int tcreate (lua_State *L) {
+  int sizeseq = (int)luaL_checkinteger(L, 1);
+  int sizerest = (int)luaL_optinteger(L, 2, 0);
+  luaL_argcheck(L, sizeseq <= cast_uint(MAX_INT), 1, "size out of range");
+  luaL_argcheck(L, sizerest <= cast_uint(MAX_INT), 2, "size out of range");
+  lua_createtable(L, cast_int(sizeseq), cast_int(sizerest));
+  return 1;
+}
+
+
 static int tinsert (lua_State *L) {
   int e = aux_getn(L, 1) + 1;  /* first empty element */
   int pos;  /* where to insert new element */
@@ -140,6 +150,42 @@ static void addfield (lua_State *L, luaL_Buffer *b, int i) {
     luaL_addvalue(b);
 }
 
+/*
+** Copy elements (1[f], ..., 1[e]) into (tt[t], tt[t+1], ...). Whenever
+** possible, copy in increasing order, which is better for rehashing.
+** "possible" means destination after original range, or smaller
+** than origin, or copying to another table.
+*/
+static int tmove (lua_State *L) {
+  int f = luaL_checkinteger(L, 2);
+  int e = luaL_checkinteger(L, 3);
+  int t = luaL_checkinteger(L, 4);
+  int tt = !lua_isnoneornil(L, 5) ? 5 : 1;  /* destination table */
+  checktab(L, 1, TAB_R); // TODO: Decide what to do with the checktabs or find a 5.1 equivelant
+  checktab(L, tt, TAB_W);
+  if (e >= f) {  /* otherwise, nothing to move */
+    luaL_argcheck(L, f > 0 || e < MAX_INT + f, 3,
+                  "too many elements to move");
+    int n = e - f + 1;  /* number of elements to move */
+    luaL_argcheck(L, t <= MAX_INT - n + 1, 4,
+                  "destination wrap around");
+    if (t > e || t <= f || (tt != 1 && !lua_compare(L, 1, tt, LUA_OPEQ))) {
+      for (int i = 0; i < n; i++) {
+        lua_rawgeti(L, 1, f + i);
+        lua_rawseti(L, tt, t + i);
+      }
+    }
+    else {
+      for (int i = n - 1; i >= 0; i--) {
+        lua_rawgeti(L, 1, f + i);
+        lua_rawseti(L, tt, t + i);
+      }
+    }
+  }
+  lua_pushvalue(L, tt);  /* return destination table */
+  return 1;
+}
+
 
 static int tconcat (lua_State *L) {
   luaL_Buffer b;
@@ -159,6 +205,27 @@ static int tconcat (lua_State *L) {
   luaL_pushresult(&b);
   return 1;
 }
+
+
+/*
+** {======================================================
+** Pack/unpack
+** =======================================================
+*/
+
+static int tpack (lua_State *L) {
+  int i;
+  int n = lua_gettop(L);  /* number of elements to pack */
+  lua_createtable(L, n, 1);  /* create result table */
+  lua_insert(L, 1);  /* put it at index 1 */
+  for (i = n; i >= 1; i--)  /* assign elements */
+    lua_rawseti(L, 1, i);
+  lua_pushinteger(L, n);
+  lua_setfield(L, 1, "n");  /* t.n = number of elements */
+  return 1;  /* return table */
+}
+
+/* }====================================================== */
 
 
 
@@ -268,12 +335,15 @@ static int sort (lua_State *L) {
 
 static const luaL_Reg tab_funcs[] = {
   {"concat", tconcat},
+  {"create", tcreate},
   {"foreach", foreach},
   {"foreachi", foreachi},
   {"getn", getn},
   {"maxn", maxn},
   {"insert", tinsert},
+  {"pack", tpack},
   {"remove", tremove},
+  {"move", tmove},
   {"setn", setn},
   {"sort", sort},
   {NULL, NULL}
@@ -282,6 +352,8 @@ static const luaL_Reg tab_funcs[] = {
 
 LUALIB_API int luaopen_table (lua_State *L) {
   luaL_register(L, LUA_TABLIBNAME, tab_funcs);
+  lua_getglobal(L, "unpack");
+  lua_setfield(L, -2, "unpack");
   return 1;
 }
 
